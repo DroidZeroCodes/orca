@@ -1,8 +1,8 @@
 import { useEffect, useState, useCallback } from 'react'
-import { View, Text, ScrollView, ActivityIndicator } from 'react-native'
+import { View, ScrollView, ActivityIndicator } from 'react-native'
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useFocusEffect, useLocalSearchParams } from 'expo-router'
-import { ChevronLeft, RefreshCw, User } from 'lucide-react-native'
+import { ChevronLeft, RefreshCw } from 'lucide-react-native'
 import { loadHosts, peekHosts } from '../host-catalog/host-store'
 import { useForceReconnect, useHostClient } from '../transport/connection/host-client-hooks'
 import { useHostConnectionInputs } from '../transport/connection/client-context-connection-metrics'
@@ -25,10 +25,9 @@ import {
   getActiveProviderRateLimits,
   getInactiveProviderUsage,
   getSystemDefaultProviderUsage,
-  getOtherUsageProviders,
   hasActiveProviderUsage
 } from './usage/usage-selectors'
-import { MobileAgentIcon } from '../components/icons/MobileAgentIcon'
+import { MobileAccountsOtherAgents } from './MobileAccountsOtherAgents'
 import { getProviderDisplayName } from '../../../src/shared/agent-usage/display/usage-provider-windows'
 import { ProviderUsageWindows } from './ProviderUsageWindows'
 import {
@@ -53,6 +52,12 @@ import {
   getCodexAccountDisplayLabel
 } from '../../../src/shared/agent-accounts/codex-account-display-label'
 import { useThemedStyles } from '../theme/themed-styles'
+import {
+  AddAccountRow,
+  ManageOnDesktopHint,
+  accountSignedOut,
+  useAccountsScreenSignIn
+} from './sign-in/use-accounts-screen-sign-in'
 
 type AccountsNotice = { title: string; message: string }
 
@@ -98,6 +103,14 @@ export function MobileAccountsScreen() {
     forceReconnect: hostId && forceReconnect ? () => void forceReconnect(hostId) : null,
     hasData: showsAccounts,
     asOf: accounts.readAt
+  })
+  // Accounts are added and signed in again on the computer, whose login the phone relays.
+  const signIn = useAccountsScreenSignIn({
+    client,
+    connected: connState === 'connected',
+    hostName,
+    bottomInset: insets.bottom,
+    onSignedIn: () => void refresh()
   })
   // Stored accounts wait on the stream's first answer for their usage.
   const showRefreshLine = useRefreshHint(showsAccounts && !live && offlineBanner === null)
@@ -243,41 +256,66 @@ export function MobileAccountsScreen() {
             // Codex logins can share an email across workspaces; desktop tells them apart the same way.
             const detail =
               provider === 'codex' ? getCodexAccountDisplayDetail(account, state.accounts) : null
+            const signedOut = accountSignedOut(provider, account, activeAccountId, snapshot)
+            const offerSignIn = signedOut && signIn.supported && live
             return (
               <ListRow
                 key={account.id}
                 title={title}
                 subtitle={
-                  [title === account.email ? null : account.email, detail]
+                  [
+                    title === account.email ? null : account.email,
+                    detail,
+                    signedOut ? t('accounts.screen.signedOut', 'Signed out') : null
+                  ]
                     .filter(Boolean)
                     .join(' · ') || undefined
                 }
+                subtitleColor={signedOut ? colors.statusRed : undefined}
+                value={offerSignIn ? t('accounts.screen.signIn', 'Sign in') : undefined}
+                valueColor={offerSignIn ? colors.accentBlue : undefined}
                 accessibilityLabel={
                   provider === 'codex'
                     ? getCodexAccountDisplayLabel(account, state.accounts)
                     : getManagedAccountInlineLabel(account)
                 }
+                // A signed-out account has no usage to show until it signs in again.
                 detail={
-                  <>
-                    <ProviderUsageWindows
-                      limits={usage}
-                      now={now}
-                      isFetching={isFetching}
-                      showEmptyWindows
-                    />
-                    {usage ? <UsageStatusNote limits={usage} /> : null}
-                  </>
+                  signedOut ? undefined : (
+                    <>
+                      <ProviderUsageWindows
+                        limits={usage}
+                        now={now}
+                        isFetching={isFetching}
+                        showEmptyWindows
+                      />
+                      {usage ? <UsageStatusNote limits={usage} /> : null}
+                    </>
+                  )
                 }
                 accessory={busyAccountId === account.id ? spinner : undefined}
                 selected={isActive}
                 onPress={
-                  switchBlocked || isActive
-                    ? undefined
-                    : () => void selectAccount(provider, account.id)
+                  offerSignIn
+                    ? () => signIn.start({ provider, accountId: account.id })
+                    : switchBlocked || isActive || signedOut
+                      ? undefined
+                      : () => void selectAccount(provider, account.id)
                 }
               />
             )
           })}
+          {signIn.supported && live ? (
+            <AddAccountRow
+              key="add"
+              onPress={() =>
+                signIn.start({
+                  provider,
+                  knownAccountIds: state.accounts.map((account) => account.id)
+                })
+              }
+            />
+          ) : null}
           {resetCredit && codexResetSupported && resetScope && connState === 'connected' ? (
             <CodexResetCreditAction
               key="codex-reset"
@@ -288,34 +326,6 @@ export function MobileAccountsScreen() {
               onPress={confirmCodexReset}
             />
           ) : null}
-        </ListGroup>
-      </View>
-    )
-  }
-
-  // Every other provider desktop shows usage for; usage only, since accounts are managed on desktop.
-  const renderOtherProviders = () => {
-    const providers = snapshot ? getOtherUsageProviders(snapshot) : []
-    if (providers.length === 0) {
-      return null
-    }
-    return (
-      <View>
-        <SectionHeader title={t('accounts.screen.otherAgents', 'Other agents')} />
-        <ListGroup>
-          {providers.map((limits) => (
-            <ListRow
-              key={limits.provider}
-              title={getProviderDisplayName(limits.provider)}
-              leading={<MobileAgentIcon agentId={limits.provider} size={16} />}
-              detail={
-                <>
-                  <ProviderUsageWindows limits={limits} now={now} />
-                  <UsageStatusNote limits={limits} />
-                </>
-              }
-            />
-          ))}
         </ListGroup>
       </View>
     )
@@ -376,19 +386,12 @@ export function MobileAccountsScreen() {
             ) : null}
             {renderProviderSection('claude')}
             {renderProviderSection('codex')}
-            {renderOtherProviders()}
-            <View style={styles.footerHint}>
-              <User size={14} color={colors.textMuted} />
-              <Text style={styles.footerHintText}>
-                {t(
-                  'accounts.screen.manageAccountsHint',
-                  'Add or re-authenticate accounts from desktop Settings → Accounts.'
-                )}
-              </Text>
-            </View>
+            {snapshot ? <MobileAccountsOtherAgents snapshot={snapshot} now={now} /> : null}
+            {signIn.supported ? null : <ManageOnDesktopHint />}
           </>
         )}
       </ScrollView>
+      {signIn.overlay}
       <ConfirmModal
         visible={codexResetConfirmation !== null}
         title={codexResetConfirmation?.title ?? ''}
