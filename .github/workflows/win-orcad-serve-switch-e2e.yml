@@ -96,6 +96,18 @@ jobs:
             --template out/orcad-template 2>&1 | tee artifacts/serve-switch.log
           exit "${PIPESTATUS[0]}"
 
+      - name: Debug daemon-host layout
+        if: always()
+        shell: bash
+        run: |
+          R="$LOCALAPPDATA/Programs/orca/resources"
+          { for d in "$R/node_modules/@orca/windows-registry" "$R/node_modules/@vscode/windows-process-tree" "$R/app.asar.unpacked" "$R/app.asar.unpacked/out" "$R/app.asar.unpacked/out/main"; do echo "== $d"; ls -la "$d" 2>&1 | head -40; done
+            echo "== registry tree"; find "$R/node_modules/@orca/windows-registry" -maxdepth 3 2>&1 | head -40
+            echo "== process-tree tree"; find "$R/node_modules/@vscode/windows-process-tree" -maxdepth 2 2>&1 | head -40
+            echo "== daemon-host"; find "$LOCALAPPDATA/Orca" -maxdepth 4 2>&1 | head -60; } > artifacts/layout.txt
+          for d in "$TEMP"/orca-serve-switch-* "$RUNNER_TEMP"/orca-serve-switch-*; do [ -d "$d" ] && find "$d" -name "*.log" -size -20M -exec cp --parents {} artifacts/ \; ; done
+          true
+
       - name: Upload serve switch output
         if: always()
         uses: actions/upload-artifact@v7
