@@ -13,6 +13,8 @@ import { ORCHESTRATION_UNBOUND_RUN_ID as UNBOUND_RUN_ID } from '../../../../../s
 import { MESSAGE_COLUMN_LIST } from '../row-column-lists'
 import { callerMailProvenance, type OrcaAuthoredMail } from './message-orca-provenance'
 import { recordMessageSenderDispatch } from './message-sender-dispatch'
+import { recordWorkerDockDelegation } from '../../dock/worker-dock-delegations'
+import { workerDockDelegationWake } from '../../dock/worker-dock-delegation-wake'
 
 const MESSAGE_INSERT_SAVEPOINT = 'message_insert_batch'
 const WORKER_DONE_MESSAGE_SAVEPOINT = 'worker_done_message_commit'
@@ -37,6 +39,10 @@ export type MessageInsert = {
   senderDispatchId?: string
   /** Orca wrote this mail itself, so its payload (and for item mail its sender) stands. */
   orcaAuthored?: OrcaAuthoredMail
+  /** The chat the sender addressed (bare session id), before routing rewrote `to` to its mailbox. */
+  addressedSession?: string
+  /** False for a group send's fan-out: it never records a handoff to one chat. */
+  delegation?: boolean
 }
 
 export function insertMessage(this: OrchestrationDb, msg: MessageInsert): MessageRow {
@@ -87,6 +93,11 @@ export function insertMessage(this: OrchestrationDb, msg: MessageInsert): Messag
     handled,
     handled
   )
+  // A handoff to another chat is remembered with the mail, so the sender's island can show its work.
+  const delegated = recordWorkerDockDelegation(this, { ...msg, type }, id)
+  if (delegated) {
+    workerDockDelegationWake(this).queue(delegated, id)
+  }
   // Mail filed in a peer Run is queued home by trigger in this statement.
   notifyPeerMailQueued(this.db)
   return exposeMessageTimestamps(
